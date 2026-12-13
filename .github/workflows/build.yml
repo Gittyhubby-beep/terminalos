@@ -1,0 +1,61 @@
+name: Build TerminalOS ISO
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build ISO inside a Debian 12 container
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          docker run --rm --privileged \
+            -v "$PWD":/work -w /work \
+            debian:bookworm bash /work/build.sh 2>&1 | tee out/build.log
+
+      - name: Fix file ownership
+        if: always()
+        run: sudo chown -R "$USER":"$USER" out build 2>/dev/null || true
+
+      - name: Show results
+        run: |
+          ls -lh out
+          cat out/SHA256SUMS.txt
+
+      - name: Boot smoke test (does not fail the build)
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+          bash smoke-test.sh out/TerminalOS.iso
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: TerminalOS
+          path: |
+            out/TerminalOS.iso
+            out/SHA256SUMS.txt
+            out/README.txt
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: out/build.log
+          if-no-files-found: ignore

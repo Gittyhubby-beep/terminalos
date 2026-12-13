@@ -1,0 +1,25 @@
+# TerminalOS interactive shell
+case $- in *i*) ;; *) return ;; esac
+
+export PATH="/usr/local/bin:$PATH"
+HISTCONTROL=ignoreboth
+shopt -s checkwinsize
+PS1='[\u@terminalos \w]\$ '
+
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+alias ll='ls -alF'
+
+# 'help' with no arguments shows the TerminalOS command list;
+# 'help <builtin>' still works like normal bash.
+help() {
+    if [ $# -eq 0 ]; then
+        cat /usr/share/terminalos/help.txt
+    else
+        builtin help "$@"
+    fi
+}
+
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+    . /usr/share/bash-completion/bash_completion
+fi

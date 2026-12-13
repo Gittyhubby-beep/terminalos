@@ -1,0 +1,3 @@
+#!/bin/bash
+# Also available as: web, browser
+exec /usr/local/bin/terminalos-gui /usr/bin/firefox-esr "$@"

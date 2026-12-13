@@ -1,0 +1,17 @@
+#!/bin/bash
+# Usage: terminalos-gui <program> [args...]
+# Starts Xorg + Openbox just for this program, then returns to the terminal.
+if [ -n "${DISPLAY:-}" ]; then
+    exec "$@"
+fi
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Please run graphical programs as the normal user, not root." >&2
+    exit 1
+fi
+startx /usr/local/lib/terminalos/xsession "$@" -- -nolisten tcp
+rc=$?
+if [ $rc -ne 0 ]; then
+    echo "The graphical session ended with an error (code $rc)." >&2
+    echo "Details: ~/.local/share/xorg/Xorg.0.log" >&2
+fi
+exit $rc

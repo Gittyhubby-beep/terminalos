@@ -1,0 +1,8 @@
+================================
+          TERMINALOS
+================================
+
+Welcome to TerminalOS!
+
+Type 'help' to see commands.
+

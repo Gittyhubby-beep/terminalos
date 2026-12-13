@@ -1,0 +1,6 @@
+# TerminalOS login shell
+if [ -f ~/.bashrc ]; then . ~/.bashrc; fi
+if [ "$(tty)" = "/dev/tty1" ]; then
+    clear
+    cat /usr/share/terminalos/welcome.txt
+fi

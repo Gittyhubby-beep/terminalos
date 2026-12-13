@@ -1,0 +1,103 @@
+#!/bin/bash
+# Runs inside the new system while it is being built.
+set -euo pipefail
+echo "=== TerminalOS hook: start ==="
+
+# ---------------------------------------------------------------- scripts
+chmod 0755 /usr/local/bin/internet \
+           /usr/local/bin/terminalos-gui \
+           /usr/local/bin/blender \
+           /usr/local/bin/firefox \
+           /usr/local/lib/terminalos/xsession
+ln -sf firefox /usr/local/bin/web
+ln -sf firefox /usr/local/bin/browser
+
+# ------------------------------------------------------ shell start-up files
+install -d /etc/skel
+install -m 0644 /usr/share/terminalos/skel/bash_profile /etc/skel/.bash_profile
+install -m 0644 /usr/share/terminalos/skel/bashrc       /etc/skel/.bashrc
+
+# ------------------------------------------------------------------ locales
+sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/; s/^# *\(en_GB.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=en_US.UTF-8
+
+# --------------------------------------------------------------------- user
+GROUPS_TO_ADD=""
+for g in sudo audio video netdev plugdev input render cdrom dialout; do
+    if getent group "$g" >/dev/null; then
+        GROUPS_TO_ADD="$GROUPS_TO_ADD,$g"
+    fi
+done
+if ! id user >/dev/null 2>&1; then
+    useradd -m -s /bin/bash -G "${GROUPS_TO_ADD#,}" user
+fi
+echo "user:live" | chpasswd     # default password: live  (used by sudo)
+passwd -l root >/dev/null       # no direct root login; use sudo
+
+# ------------------------------------------------------------------ Xorg
+cat > /etc/X11/Xwrapper.config <<'EOF'
+allowed_users=anybody
+needs_root_rights=auto
+EOF
+
+# Openbox: open every window maximised
+if [ -f /etc/xdg/openbox/rc.xml ]; then
+    perl -0pi -e 's#<applications>#<applications>\n  <application class="*">\n    <maximized>yes</maximized>\n  </application>#' /etc/xdg/openbox/rc.xml
+fi
+
+# --------------------------------------------------------------- Firefox
+install -d /usr/lib/firefox-esr/distribution
+cat > /usr/lib/firefox-esr/distribution/policies.json <<'EOF'
+{
+  "policies": {
+    "Homepage": { "URL": "https://www.google.com", "StartPage": "homepage" },
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "DontCheckDefaultBrowser": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisableAppUpdate": true
+  }
+}
+EOF
+
+# ---------------------------------------------------------------- Blender
+# Newest official Blender 3.6 LTS build, verified against the published SHA-256.
+BASE="https://download.blender.org/release/Blender3.6"
+FILE="$(curl -fsSL "$BASE/" | grep -o 'blender-3\.6\.[0-9]*-linux-x64\.tar\.xz' | sort -uV | tail -n1)"
+if [ -z "$FILE" ]; then
+    echo "ERROR: could not find a Blender 3.6 Linux build at $BASE" >&2
+    exit 1
+fi
+VER="${FILE#blender-}"; VER="${VER%-linux-x64.tar.xz}"
+echo "Installing Blender $VER"
+cd /tmp
+curl -fL --retry 3 -o blender.tar.xz "$BASE/$FILE"
+if curl -fsSL -o blender.sha256 "$BASE/blender-$VER.sha256" && grep -q "$FILE" blender.sha256; then
+    HASH="$(grep "$FILE" blender.sha256 | awk '{print $1}' | head -n1)"
+    echo "$HASH  blender.tar.xz" | sha256sum -c -
+else
+    echo "WARNING: no checksum listed for $FILE, skipping verification"
+fi
+mkdir -p /opt/blender
+tar -xf blender.tar.xz -C /opt/blender --strip-components=1
+rm -f blender.tar.xz blender.sha256 blender.sum
+cd /
+
+echo "Libraries Blender cannot find (should be empty):"
+ldd /opt/blender/blender | grep "not found" || echo "  none"
+
+# ---------------------------------------------------------------- services
+systemctl enable NetworkManager.service || true
+systemctl mask NetworkManager-wait-online.service \
+               apt-daily.timer apt-daily-upgrade.timer \
+               man-db.timer fstrim.timer e2scrub_all.timer \
+               dpkg-db-backup.timer || true
+
+# ----------------------------------------------------------------- tidy up
+rm -rf /usr/share/man/* /usr/share/info/*
+apt-get clean
+rm -rf /var/cache/apt/* /tmp/*
+
+echo "=== TerminalOS hook: done ==="

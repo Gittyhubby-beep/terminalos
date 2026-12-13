@@ -1,0 +1,15 @@
+TerminalOS commands
+-------------------
+internet   Wi-Fi manager (scan, pick a network, enter password)
+blender    Blender 3.6 (opens a graphical window)
+firefox    Firefox ESR (also: web, browser)
+help       Show this list
+
+Files:     ls cd pwd mkdir rmdir touch cp mv rm cat nano less find grep
+           chmod chown
+System:    whoami uname df free top ps kill reboot poweroff
+Network:   ping ip curl wget git
+Packages:  sudo apt update && sudo apt install <package>
+           (needs the internet; the live system forgets installs on reboot)
+
+The user is 'user'; the sudo password is 'live'.

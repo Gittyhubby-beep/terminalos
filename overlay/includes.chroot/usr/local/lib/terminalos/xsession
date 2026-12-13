@@ -1,0 +1,13 @@
+#!/bin/bash
+# Minimal X session: Openbox + one application. Ends when the application exits.
+xsetroot -solid "#1b1b1b" 2>/dev/null
+openbox &
+WM=$!
+for _ in $(seq 1 25); do
+    xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break
+    sleep 0.2
+done
+"$@"
+rc=$?
+kill "$WM" 2>/dev/null
+exit $rc

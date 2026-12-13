@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""TerminalOS Internet - a small Wi-Fi manager built on NetworkManager (nmcli)."""
+
+import curses
+import locale
+import os
+import subprocess
+import time
+
+PER_PAGE = 5
+BAR = "=" * 32
+THIN = "-" * 32
+
+
+def run(cmd, timeout=45):
+    """Run a command, return (returncode, combined output)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return 127, "nmcli was not found (is NetworkManager installed?)"
+    except subprocess.TimeoutExpired:
+        return 124, "The operation timed out."
+    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+
+
+def split_terse(line):
+    """Split one line of `nmcli -t` output on unescaped colons."""
+    fields, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    fields.append("".join(cur))
+    return fields
+
+
+def describe_security(raw):
+    """Return (label, needs_password, is_enterprise)."""
+    raw = raw.strip()
+    if raw in ("", "--"):
+        return "Open", False, False
+    toks = raw.split()
+    if toks == ["OWE"]:                     # "enhanced open": no password
+        return "Open", False, False
+    if "802.1X" in toks:
+        return "802.1X", True, True
+    labels = [t for t in toks if t in ("WPA1", "WPA2", "WPA3", "WEP")]
+    return ("/".join(labels) if labels else raw), True, False
+
+
+def scan(do_rescan=True):
+    """Return (networks, error). Strongest signal first, one entry per SSID."""
+    if do_rescan:
+        run(["nmcli", "device", "wifi", "rescan"], 15)   # may refuse if too soon
+        time.sleep(3)
+    rc, out = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+                   "device", "wifi", "list", "--rescan", "no"])
+    if rc != 0:
+        return [], out or "Could not list Wi-Fi networks."
+    best, connected = {}, set()
+    for line in out.splitlines():
+        f = split_terse(line)
+        if len(f) < 4 or not f[1]:
+            continue
+        inuse, ssid, sig, sec = f[0].strip(), f[1], f[2], f[3]
+        try:
+            sig = int(sig)
+        except ValueError:
+            sig = 0
+        if inuse == "*":
+            connected.add(ssid)
+        if ssid not in best or sig > best[ssid]["signal"]:
+            label, needs_pw, ent = describe_security(sec)
+            best[ssid] = {"ssid": ssid, "signal": sig, "label": label,
+                          "needs_pw": needs_pw, "enterprise": ent}
+    nets = sorted(best.values(), key=lambda n: (-n["signal"], n["ssid"].lower()))
+    for n in nets:
+        n["connected"] = n["ssid"] in connected
+    return nets, ""
+
+
+def put(win, y, x, text, attr=0):
+    h, w = win.getmaxyx()
+    if 0 <= y < h and x < w:
+        try:
+            win.addstr(y, x, text[: max(0, w - x - 1)], attr)
+        except curses.error:
+            pass
+
+
+def draw(win, nets, page, pages, status):
+    win.erase()
+    put(win, 0, 0, BAR)
+    put(win, 1, 0, "       TERMINALOS INTERNET")
+    put(win, 2, 0, BAR)
+    put(win, 4, 0, "Available Wi-Fi Networks:")
+    put(win, 4, 34, "Page %d/%d" % (page + 1, pages))
+    for i in range(PER_PAGE):
+        idx = page * PER_PAGE + i
+        if idx < len(nets):
+            n = nets[idx]
+            extra = "  (connected)" if n["connected"] else ""
+            put(win, 6 + i, 0, "[%d] %-20.20s %s%s" % (i + 1, n["ssid"], n["label"], extra))
+    put(win, 12, 0, THIN)
+    put(win, 13, 0, "RIGHT ARROW = NEXT PAGE")
+    put(win, 14, 0, "LEFT ARROW  = PREVIOUS PAGE")
+    put(win, 15, 0, "ENTER       = RESCAN")
+    put(win, 16, 0, "Q           = EXIT")
+    put(win, 17, 0, THIN)
+    if status:
+        put(win, 19, 0, status)
+    put(win, 20, 0, "Select Network: ")
+    win.refresh()
+
+
+def message(win, lines):
+    win.erase()
+    for i, line in enumerate(lines):
+        put(win, i, 0, line)
+    put(win, len(lines) + 1, 0, "Press any key to continue.")
+    win.refresh()
+    win.getch()
+
+
+def notice(win, text):
+    win.erase()
+    put(win, 0, 0, text)
+    win.refresh()
+
+
+def ask_password(win, ssid):
+    """Masked password prompt. Returns the password, or None if cancelled."""
+    curses.curs_set(1)
+    pw = ""
+    result = None
+    while True:
+        win.erase()
+        put(win, 0, 0, "Connecting to: " + ssid)
+        put(win, 2, 0, "Enter password (hidden).  ENTER = connect, ESC = cancel")
+        put(win, 4, 0, "Password: " + "*" * len(pw))
+        win.refresh()
+        try:
+            ch = win.get_wch()
+        except curses.error:
+            continue
+        if isinstance(ch, str):
+            if ch in ("\n", "\r"):
+                result = pw
+                break
+            if ch == "\x1b":
+                break
+            if ch in ("\x7f", "\b"):
+                pw = pw[:-1]
+            elif ch.isprintable():
+                pw += ch
+        elif ch in (curses.KEY_ENTER,):
+            result = pw
+            break
+        elif ch == curses.KEY_BACKSPACE:
+            pw = pw[:-1]
+    curses.curs_set(0)
+    return result
+
+
+def connect(win, net):
+    ssid = net["ssid"]
+    if net["enterprise"]:
+        message(win, ["'%s' uses 802.1X (enterprise) security." % ssid,
+                      "This tool only supports password and open networks."])
+        return
+    cmd = ["nmcli", "--wait", "30", "device", "wifi", "connect", ssid]
+    pw = None
+    if net["needs_pw"]:
+        pw = ask_password(win, ssid)
+        if not pw:
+            return
+        if "WEP" not in net["label"] and len(pw) < 8:
+            message(win, ["WPA passwords must be at least 8 characters."])
+            return
+        cmd += ["password", pw]
+    notice(win, "Connecting to %s ..." % ssid)
+    rc, out = run(cmd, 60)
+    if pw:
+        out = out.replace(pw, "****")
+    if rc == 0:
+        message(win, ["Connected to %s." % ssid])
+    else:
+        run(["nmcli", "connection", "delete", "id", ssid], 15)  # drop the failed profile
+        reason = out.splitlines()[-1] if out else "Unknown error."
+        message(win, ["Connection to %s FAILED." % ssid, reason,
+                      "Check the password and signal strength, then try again."])
+
+
+def scan_with_notice(win):
+    notice(win, "Scanning for Wi-Fi networks (a few seconds) ...")
+    return scan(True)
+
+
+def main(stdscr):
+    curses.curs_set(0)
+    stdscr.keypad(True)
+    run(["nmcli", "radio", "wifi", "on"], 10)
+    nets, status = scan_with_notice(stdscr)
+    page = 0
+    while True:
+        pages = max(1, -(-len(nets) // PER_PAGE))
+        page = min(page, pages - 1)
+        shown = status or ("" if nets else "No networks found. Press ENTER to rescan.")
+        draw(stdscr, nets, page, pages, shown)
+        status = ""
+        ch = stdscr.getch()
+        if ch in (ord("q"), ord("Q")):
+            break
+        elif ch == curses.KEY_RIGHT:
+            page = min(page + 1, pages - 1)
+        elif ch == curses.KEY_LEFT:
+            page = max(page - 1, 0)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            nets, status = scan_with_notice(stdscr)
+            page = 0
+        elif ord("1") <= ch <= ord("5"):
+            idx = page * PER_PAGE + (ch - ord("1"))
+            if idx < len(nets):
+                connect(stdscr, nets[idx])
+                nets, status = scan(False)
+
+
+if __name__ == "__main__":
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ.setdefault("ESCDELAY", "25")
+    try:
+        curses.wrapper(main)
+    except KeyboardInterrupt:
+        pass
